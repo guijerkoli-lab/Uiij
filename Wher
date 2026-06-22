@@ -1,6 +1,6 @@
 -- ╔══════════════════════════════════════════╗
--- ║   ESP + SILENT AIM ULTRA — RECALC v15.0  ║
--- ║        Menu Superior & Draggable         ║
+-- ║   ESP + SILENT AIM ULTRA — RECALC v15.3  ║
+-- ║       FIXED CENTERING & PERFORMANCE      ║
 -- ╚══════════════════════════════════════════╝
 
 local Players          = game:GetService("Players")
@@ -13,7 +13,7 @@ local LocalPlayer      = Players.LocalPlayer
 local PlayerGui        = LocalPlayer:WaitForChild("PlayerGui", 10)
 
 -- ══════════════════════════════
---  CONFIGURAÇÕES EXPANDIDAS
+--  CONFIGURAÇÕES DO SCRIPT
 -- ══════════════════════════════
 local Cfg = {
     MenuOpen       = true,
@@ -33,7 +33,6 @@ local Cfg = {
     GreenColor     = Color3.fromRGB(0, 255, 140),
     RedColor       = Color3.fromRGB(255, 70, 70),
     
-    -- Configurações de Silent Aim
     SilentAim      = false,
     SilentFOV      = 150,
     SilentPart     = "Head",
@@ -42,12 +41,20 @@ local Cfg = {
 }
 
 local CurrentTarget = nil
-
--- ══════════════════════════════
---  SISTEMA DE MEMÓRIA DE SQUAD
--- ══════════════════════════════
 local PermanentAllies = {}
 
+-- ══════════════════════════════
+--  FUNÇÃO DO CENTRO REAL DA TELA (FIXED FOV)
+-- ══════════════════════════════
+local function GetTrueScreenCenter()
+    -- Ignora o offset da Topbar nativa do Roblox para centralização perfeita
+    local viewportSize = Camera.ViewportSize
+    return Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+end
+
+-- ══════════════════════════════
+--  SISTEMA DE TIME
+-- ══════════════════════════════
 local function ForceRecalculateTeams()
     table.clear(PermanentAllies)
     if not Cfg.TeamCheck then return end
@@ -59,21 +66,12 @@ local function ForceRecalculateTeams()
         if p == LocalPlayer then continue end
         
         if Cfg.TeamMode == "Nativo" then
-            if p.Team and LocalPlayer.Team then
-                PermanentAllies[p.UserId] = (p.Team == LocalPlayer.Team)
-            else
-                PermanentAllies[p.UserId] = false
-            end
+            PermanentAllies[p.UserId] = (p.Team and LocalPlayer.Team and p.Team == LocalPlayer.Team) or false
         else
             local tChar = p.Character
             local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
             if myRoot and tRoot then
-                local dist = (tRoot.Position - myRoot.Position).Magnitude
-                if dist <= Cfg.AllyRadius then
-                    PermanentAllies[p.UserId] = true
-                else
-                    PermanentAllies[p.UserId] = false
-                end
+                PermanentAllies[p.UserId] = (tRoot.Position - myRoot.Position).Magnitude <= Cfg.AllyRadius
             else
                 PermanentAllies[p.UserId] = false
             end
@@ -83,29 +81,8 @@ end
 
 local function MonitorPlayerSpawn(p)
     if p == LocalPlayer then return end
-    p.CharacterAdded:Connect(function(char)
-        if not Cfg.TeamCheck then return end
-        
-        local root = char:WaitForChild("HumanoidRootPart", 5)
-        local myChar = LocalPlayer.Character
-        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-        
-        if Cfg.TeamMode == "Nativo" then
-            if p.Team and LocalPlayer.Team then
-                PermanentAllies[p.UserId] = (p.Team == LocalPlayer.Team)
-            end
-        else
-            if root and myRoot then
-                local dist = (root.Position - myRoot.Position).Magnitude
-                if dist <= Cfg.AllyRadius then
-                    PermanentAllies[p.UserId] = true
-                else
-                    PermanentAllies[p.UserId] = false
-                end
-            else
-                PermanentAllies[p.UserId] = false
-            end
-        end
+    p.CharacterAdded:Connect(function()
+        if Cfg.TeamCheck then ForceRecalculateTeams() end
     end)
 end
 
@@ -115,13 +92,9 @@ Players.PlayerRemoving:Connect(function(p) PermanentAllies[p.UserId] = nil end)
 
 local function IsEnemy(p)
     if not Cfg.TeamCheck then return true end
-    if PermanentAllies[p.UserId] == true then return false end
-    return true
+    return not PermanentAllies[p.UserId]
 end
 
--- ══════════════════════════════
---  VERIFICAÇÃO DE VISIBILIDADE
--- ══════════════════════════════
 local function IsPlayerVisible(targetChar, targetPart)
     if not targetChar or not targetPart then return false end
     local myChar = LocalPlayer.Character
@@ -135,48 +108,42 @@ local function IsPlayerVisible(targetChar, targetPart)
     raycastParams.FilterDescendantsInstances = {myChar, Camera, targetChar}
     raycastParams.IgnoreWater = true
     
-    local result = workspace:Raycast(origin, direction, raycastParams)
-    return result == nil
+    return workspace:Raycast(origin, direction, raycastParams) == nil
 end
 
 -- ══════════════════════════════
---  VISUAIS & CAPTURA 2D
+--  MATEMÁTICA 2D ESP
 -- ══════════════════════════════
-local SKELETON_BONES = {
-    {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
-    {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
-    {"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
-    {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
-    {"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"},
-    {"Torso", "Head"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"}, {"Torso", "Left Leg"}, {"Torso", "Right Leg"}
-}
-
-local BOX_PARTS = {"HumanoidRootPart","Head","UpperTorso","LowerTorso","Torso"}
-local OrigSizes = {}
-
 local function GetBox2D(char)
-    local x1,y1,x2,y2 = math.huge,math.huge,-math.huge,-math.huge
-    local hit = false
-    for _,name in ipairs(BOX_PARTS) do
-        local p = char:FindFirstChild(name)
-        if not p or not p:IsA("BasePart") then continue end
-        local cf, h = p.CFrame, p.Size * 0.5
-        for sx=-1,1,2 do for sy=-1,1,2 do for sz=-1,1,2 do
-            local s, on = Camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(h.X*sx, h.Y*sy, h.Z*sz)))
-            if on then
-                hit = true
-                if s.X < x1 then x1=s.X end; if s.Y < y1 then y1=s.Y end
-                if s.X > x2 then x2=s.X end; if s.Y > y2 then y2=s.Y end
-            end
-        end end end
-    end
-    return hit and x1 or nil, y1, x2, y2
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local head = char:FindFirstChild("Head")
+    if not root or not head then return nil end
+
+    local rootPos, rootOn = Camera:WorldToViewportPoint(root.Position)
+    if not rootOn then return nil end
+
+    local headPos = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
+    local legPos = Camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0))
+
+    local height = math.abs(headPos.Y - legPos.Y)
+    local width = height * 0.55
+
+    local x1 = rootPos.X - (width / 2)
+    local y1 = headPos.Y
+    local x2 = rootPos.X + (width / 2)
+    local y2 = legPos.Y
+
+    return x1, y1, x2, y2
 end
 
+-- ══════════════════════════════
+--  GERENCIAMENTO DE HITBOXES 
+-- ══════════════════════════════
+local OrigSizes = {}
 local function ApplyHitbox(char)
     local s = Cfg.HitboxSize
     local expand = {}
-    if Cfg.Parts.Chest   then expand.UpperTorso=1; expand.LowerTorso=1; expand.HumanoidRootPart=1 end
+    if Cfg.Parts.Chest   then expand.UpperTorso=1; expand.LowerTorso=1; expand.HumanoidRootPart=1; expand.Torso=1 end
     if Cfg.Parts.Head    then expand.Head = 1.0 end
     if Cfg.Parts.Neck    then expand.Head = 1.3 end
     if Cfg.Parts.Shoulder then
@@ -185,23 +152,41 @@ local function ApplyHitbox(char)
     end
     for name, fac in pairs(expand) do
         local p = char:FindFirstChild(name)
-        if not p or not p:IsA("BasePart") then continue end
-        if not OrigSizes[p] then OrigSizes[p] = p.Size end
-        p.Size = Cfg.HitboxShape == "Round" and Vector3.new(math.max(p.Size.X,p.Size.Y,p.Size.Z)*(1+s*fac)) or OrigSizes[p]*(1+s*fac)
+        if p and p:IsA("BasePart") then
+            if not OrigSizes[p] then OrigSizes[p] = p.Size end
+            p.Size = Cfg.HitboxShape == "Round" and Vector3.new(math.max(p.Size.X,p.Size.Y,p.Size.Z)*(1+s*fac)) or OrigSizes[p]*(1+s*fac)
+        end
     end
 end
 
 local function ResetHitbox(char)
-    for p,o in pairs(OrigSizes) do if p and p.Parent then p.Size = o end end
-    OrigSizes = {}
+    for p, o in pairs(OrigSizes) do 
+        if p and p.Parent then p.Size = o end 
+    end
+    table.clear(OrigSizes)
 end
+
+task.spawn(function()
+    while task.wait(0.1) do
+        if Cfg.TeamCheck and Cfg.TeamMode == "Raio (Fixo)" then ForceRecalculateTeams() end
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character then
+                if Cfg.Hitbox and Cfg.ESP and IsEnemy(p) then 
+                    ApplyHitbox(p.Character) 
+                else 
+                    ResetHitbox(p.Character) 
+                end
+            end
+        end
+    end
+end)
 
 local function HealthColor(pct)
     return pct > 0.5 and Color3.fromRGB(math.floor(255*(1 - (pct-0.5)*2)), 255, 60) or Color3.fromRGB(255, math.floor(255*(pct*2)), 60)
 end
 
 -- ══════════════════════════════
---  ESTRUTURAS DRAWING & CHAMS
+--  DRAWING E CIRCULO RE-CENTRALIZADO
 -- ══════════════════════════════
 local hasDrawing = pcall(function() local t = Drawing.new("Line") t:Remove() end)
 local ESPO = {}
@@ -212,8 +197,8 @@ if hasDrawing then
     FOVCircle.Thickness = 1.5
     FOVCircle.NumSides = 60
     FOVCircle.Filled = false
-    FOVCircle.Transparency = 0.8
-    FOVCircle.Color = Color3.fromRGB(255, 65, 65) -- Cor vermelha tática para Silent FOV
+    FOVCircle.Transparency = 0.7
+    FOVCircle.Color = Color3.fromRGB(255, 65, 65)
     FOVCircle.Visible = false
 end
 
@@ -228,11 +213,6 @@ local function MakeESP(player)
         end
         o.SnapLine = Drawing.new("Line")
         o.SnapLine.Thickness = 1; o.SnapLine.Visible = false
-        
-        for i = 1, #SKELETON_BONES do
-            local l = Drawing.new("Line")
-            l.Thickness = 1; l.Visible = false; o.Skeleton[i] = l
-        end
         
         o.T = Drawing.new("Text")
         o.T.Size = 12; o.T.Center = true; o.T.Outline = true; o.T.Visible = false
@@ -254,8 +234,7 @@ end
 
 local function HideESP(o)
     if hasDrawing then
-        for _, l in ipairs(o.Lines) do l.Visible = false end
-        for _, l in ipairs(o.Skeleton) do l.Visible = false end
+        for i = 1, 4 do o.Lines[i].Visible = false end
         if o.SnapLine then o.SnapLine.Visible = false end
         if o.T then o.T.Visible = false end
         if o.HBbg then o.HBbg.Visible = false end
@@ -264,53 +243,37 @@ local function HideESP(o)
     if o.Highlight then o.Highlight.Enabled = false end
 end
 
-local function KillESP(player)
-    local o = ESPO[player]; if not o then return end
-    HideESP(o)
-    if hasDrawing then
-        for _, l in ipairs(o.Lines) do pcall(l.Remove, l) end
-        for _, l in ipairs(o.Skeleton) do pcall(l.Remove, l) end
-        if o.SnapLine then pcall(o.SnapLine.Remove, o.SnapLine) end
-        if o.T then pcall(o.T.Remove, o.T) end
-        if o.HBbg then pcall(o.HBbg.Remove, o.HBbg) end
-        if o.HBfill then pcall(o.HBfill.Remove, o.HBfill) end
-    end
-    if o.Highlight then pcall(o.Highlight.Destroy, o.Highlight) end
-    ESPO[player] = nil
-end
-
 -- ══════════════════════════════
---  PROCESSO MESTRE SILENT AIM
+--  ALVO DO SILENT AIM 
 -- ══════════════════════════════
-local function ScreenCenter() 
-    return Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2) 
-end
-
-local function GetSilentTargetDist(player)
-    local char = player.Character; if not char then return math.huge end
-    local part = char:FindFirstChild(Cfg.SilentPart) or char:FindFirstChild("HumanoidRootPart")
-    if not part then return math.huge end
-    
-    if not IsPlayerVisible(char, part) then return math.huge end
-    
-    local sc, on = Camera:WorldToViewportPoint(part.Position)
-    return on and (Vector2.new(sc.X, sc.Y) - ScreenCenter()).Magnitude or math.huge
-end
-
 local function FindClosestSilentEnemy()
     local best, bestDist = nil, Cfg.SilentFOV
+    local center = GetTrueScreenCenter()
+
     for _, p in ipairs(Players:GetPlayers()) do
         if p == LocalPlayer or not IsEnemy(p) then continue end
         local char = p.Character
         local hum  = char and char:FindFirstChildOfClass("Humanoid")
         if not hum or hum.Health <= 0 then continue end
-        local d = GetSilentTargetDist(p)
-        if d < bestDist then bestDist = d; best = p end
+        
+        local part = char:FindFirstChild(Cfg.SilentPart) or char:FindFirstChild("HumanoidRootPart")
+        if not part then continue end
+        
+        local sc, on = Camera:WorldToViewportPoint(part.Position)
+        if on then
+            local d = (Vector2.new(sc.X, sc.Y) - center).Magnitude
+            if d < bestDist then
+                if IsPlayerVisible(char, part) then
+                    bestDist = d
+                    best = p
+                end
+            end
+        end
     end
     return best
 end
 
--- Hook Index Metatable para redirecionamento de projéteis/raios (Silent Aim)
+-- Hook de Redirecionamento Estável da Engine
 local mt = getrawmetatable(game)
 local oldNamecall = mt.__namecall
 local oldIndex = mt.__index
@@ -318,17 +281,14 @@ setreadonly(mt, false)
 
 mt.__namecall = newcclosure(function(self, ...)
     local method = getnamecallmethod()
-    local args = {...}
-    
     if Cfg.SilentAim and CurrentTarget and CurrentTarget.Character then
         local tPart = CurrentTarget.Character:FindFirstChild(Cfg.SilentPart) or CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
         if tPart then
-            -- Redireciona raios/disparos que utilizam Raycast do Workspace
             if self == workspace and method == "Raycast" then
+                local args = {...}
                 args[2] = (tPart.Position - args[1]).Unit * 9999
                 return oldNamecall(self, unpack(args))
             end
-            -- Redireciona lógicas baseadas em ScreenPointToRay ou ViewportPointToRay
             if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
                 return Ray.new(Camera.CFrame.Position, (tPart.Position - Camera.CFrame.Position).Unit)
             end
@@ -341,7 +301,6 @@ mt.__index = newcclosure(function(self, key)
     if Cfg.SilentAim and CurrentTarget and CurrentTarget.Character and not checkcaller() then
         local tPart = CurrentTarget.Character:FindFirstChild(Cfg.SilentPart) or CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
         if tPart then
-            -- Redireciona propriedades de mouses virtuais clássicos usados em ferramentas e armas antigas
             if self == LocalPlayer:GetMouse() then
                 if key == "Hit" then return tPart.CFrame end
                 if key == "Target" then return tPart end
@@ -350,22 +309,22 @@ mt.__index = newcclosure(function(self, key)
     end
     return oldIndex(self, key)
 end)
-
 setreadonly(mt, true)
 
 -- ══════════════════════════════
---  LOOP DE RENDER E ESP
+--  LOOP RENDERING PRINCIPAL
 -- ══════════════════════════════
-RunService.RenderStepped:Connect(function(dt)
+RunService.RenderStepped:Connect(function()
+    local center = GetTrueScreenCenter()
+    
     if FOVCircle then
-        FOVCircle.Position = ScreenCenter()
+        FOVCircle.Position = center
         FOVCircle.Radius = Cfg.SilentFOV
         FOVCircle.Visible = Cfg.VisibleFOV and Cfg.SilentAim
     end
 
     local myChar = LocalPlayer.Character
-    local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
-    local isMeAlive = myChar and myHum and myHum.Health > 0
+    local isMeAlive = myChar and myChar:FindFirstChild("HumanoidRootPart") and (myChar:FindFirstChildOfClass("Humanoid") and myChar:FindFirstChildOfClass("Humanoid").Health > 0)
 
     if Cfg.SilentAim and isMeAlive then
         CurrentTarget = FindClosestSilentEnemy()
@@ -378,119 +337,95 @@ RunService.RenderStepped:Connect(function(dt)
     for _, player in ipairs(Players:GetPlayers()) do
         if player == LocalPlayer then continue end
         local char = player.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local o = ESPO[player]
         
-        if not isMeAlive or not char or not hum or hum.Health <= 0 or not root or not Cfg.ESP or not IsEnemy(player) then
-            local o = ESPO[player]; if o then HideESP(o) end
-            if char and not Cfg.Hitbox then ResetHitbox(char) end
+        if not isMeAlive or not char or not Cfg.ESP or not IsEnemy(player) then
+            if o then HideESP(o) end
+            continue
+        end
+
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then
+            if o then HideESP(o) end
+            continue
+        end
+
+        local x1, y1, x2, y2 = GetBox2D(char)
+        if not x1 then
+            if o then HideESP(o) end
             continue
         end
 
         MakeESP(player)
-        local o = ESPO[player]
-        local x1, y1, x2, y2 = GetBox2D(char)
+        o = ESPO[player]
         
         local isTarget = (CurrentTarget == player)
-        local visible = IsPlayerVisible(char, root)
-        local color = isTarget and Color3.fromRGB(255,65,65) or (visible and Cfg.GreenColor or Cfg.RedColor)
+        local color = isTarget and Color3.fromRGB(255,65,65) or Cfg.GreenColor
         
-        if hasDrawing and x1 then
+        if hasDrawing then
             if Cfg.BoxESP then
-                local segs = {{Vector2.new(x1,y1), Vector2.new(x2,y1)}, {Vector2.new(x1,y2), Vector2.new(x2,y2)}, {Vector2.new(x1,y1), Vector2.new(x1,y2)}, {Vector2.new(x2,y1), Vector2.new(x2,y2)}}
-                for i, sg in ipairs(segs) do
-                    o.Lines[i].From = sg[1]; o.Lines[i].To = sg[2]; o.Lines[i].Color = color; o.Lines[i].Visible = true
-                end
+                o.Lines[1].From = Vector2.new(x1, y1); o.Lines[1].To = Vector2.new(x2, y1); o.Lines[1].Color = color; o.Lines[1].Visible = true
+                o.Lines[2].From = Vector2.new(x1, y2); o.Lines[2].To = Vector2.new(x2, y2); o.Lines[2].Color = color; o.Lines[2].Visible = true
+                o.Lines[3].From = Vector2.new(x1, y1); o.Lines[3].To = Vector2.new(x1, y2); o.Lines[3].Color = color; o.Lines[3].Visible = true
+                o.Lines[4].From = Vector2.new(x2, y1); o.Lines[4].To = Vector2.new(x2, y2); o.Lines[4].Color = color; o.Lines[4].Visible = true
             else
-                for _, l in ipairs(o.Lines) do l.Visible = false end
+                for i=1,4 do o.Lines[i].Visible = false end
             end
 
             if Cfg.LineESP then
-                o.SnapLine.From = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y)
-                o.SnapLine.To = Vector2.new((x1 + x2) / 2, y2)
+                o.SnapLine.From = Vector2.new(center.X, Camera.ViewportSize.Y)
+                o.SnapLine.To = Vector2.new((x1 + x2) * 0.5, y2)
                 o.SnapLine.Color = color; o.SnapLine.Visible = true
             else
                 o.SnapLine.Visible = false
             end
 
-            if Cfg.SkeletonESP then
-                local boneIndex = 1
-                for _, bonePair in ipairs(SKELETON_BONES) do
-                    local p1, p2 = char:FindFirstChild(bonePair[1]), char:FindFirstChild(bonePair[2])
-                    if p1 and p2 then
-                        local v1, on1 = Camera:WorldToViewportPoint(p1.Position)
-                        local v2, on2 = Camera:WorldToViewportPoint(p2.Position)
-                        if on1 or on2 then
-                            local line = o.Skeleton[boneIndex]
-                            if line then
-                                line.From = Vector2.new(v1.X, v1.Y); line.To = Vector2.new(v2.X, v2.Y); line.Color = color; line.Visible = true
-                                boneIndex = boneIndex + 1
-                            end
-                        end
-                    end
-                end
-                for i = boneIndex, #o.Skeleton do o.Skeleton[i].Visible = false end
-            else
-                for _, l in ipairs(o.Skeleton) do l.Visible = false end
-            end
-
-            local dist = math.floor((root.Position - Camera.CFrame.Position).Magnitude)
+            local root = char:FindFirstChild("HumanoidRootPart")
+            local dist = root and math.floor((root.Position - Camera.CFrame.Position).Magnitude) or 0
             o.T.Text = player.Name .. " [" .. dist .. "m]"
-            o.T.Color = color; o.T.Position = Vector2.new((x1+x2)/2, y1 - 14); o.T.Visible = true
+            o.T.Color = color; o.T.Position = Vector2.new((x1+x2)*0.5, y1 - 14); o.T.Visible = true
 
             if Cfg.HealthBar then
                 local pct = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
-                o.HBbg.Position = Vector2.new(x1 - 7, y1); o.HBbg.Size = Vector2.new(4, y2 - y1); o.HBbg.Visible = true
-                o.HBfill.Position = Vector2.new(x1 - 7, y1 + ((y2 - y1) * (1 - pct))); o.HBfill.Size = Vector2.new(4, (y2 - y1) * pct); o.HBfill.Color = HealthColor(pct); o.HBfill.Visible = true
+                o.HBbg.Position = Vector2.new(x1 - 6, y1); o.HBbg.Size = Vector2.new(3, y2 - y1); o.HBbg.Visible = true
+                o.HBfill.Position = Vector2.new(x1 - 6, y1 + ((y2 - y1) * (1 - pct))); o.HBfill.Size = Vector2.new(3, (y2 - y1) * pct); o.HBfill.Color = HealthColor(pct); o.HBfill.Visible = true
             else
                 o.HBbg.Visible = false; o.HBfill.Visible = false
             end
-        else
-            if hasDrawing and o then HideESP(o) end
         end
 
         if Cfg.ChamsESP then
-            o.Highlight.Adornee = char; o.Highlight.FillColor = color; o.Highlight.OutlineColor = Color3.new(1,1,1); o.Highlight.FillTransparency = 0.4; o.Highlight.Enabled = true
+            o.Highlight.Adornee = char; o.Highlight.FillColor = color; o.Highlight.FillTransparency = 0.5; o.Highlight.Enabled = true
         else
             o.Highlight.Enabled = false
         end
-
-        if Cfg.Hitbox then ApplyHitbox(char) else ResetHitbox(char) end
     end
 end)
 
-Players.PlayerRemoving:Connect(KillESP)
-
 -- ══════════════════════════════
---  INTERFACE INTERNA (SUPERIOR)
+--  INTERFACES DO MENU SUPERIOR
 -- ══════════════════════════════
-local SG = Instance.new("ScreenGui")
-SG.Name = "UltraMenu_v15"
+local SG = Instance.new("ScreenGui", CoreGui)
+SG.Name = "UltraMenu_v15_Fixed"
 SG.ResetOnSpawn = false
-local coreSuccess, _ = pcall(function() SG.Parent = CoreGui end)
-if not coreSuccess then SG.Parent = PlayerGui end
 
 local PANEL_W = 260
 local Root = Instance.new("Frame", SG)
 Root.Size = UDim2.new(0, PANEL_W, 0, 35)
-Root.Position = UDim2.new(0.5, -PANEL_W/2, 0.005, 0)
+Root.Position = UDim2.new(0.5, -PANEL_W/2, 0.01, 0)
 Root.BackgroundColor3 = Color3.fromRGB(11, 11, 16)
 Root.BorderSizePixel = 0
 Root.ClipsDescendants = true
-Instance.new("UICorner", Root).CornerRadius = UDim.new(0, 10)
-local RootStroke = Instance.new("UIStroke", Root)
-RootStroke.Color = Color3.fromRGB(40, 40, 55); RootStroke.Thickness = 1.2
+Instance.new("UICorner", Root).CornerRadius = UDim.new(0, 8)
 
 local ToggleIcon = Instance.new("TextButton", SG)
-ToggleIcon.Size = UDim2.new(0, 40, 0, 40)
-ToggleIcon.Position = UDim2.new(0, 20, 0.005, 0)
+ToggleIcon.Size = UDim2.new(0, 35, 0, 35)
+ToggleIcon.Position = UDim2.new(0, 10, 0.01, 0)
 ToggleIcon.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
 ToggleIcon.Text = "🎯"
-ToggleIcon.TextSize = 16
+ToggleIcon.TextSize = 14
 ToggleIcon.TextColor3 = Color3.fromRGB(255, 65, 65)
-Instance.new("UICorner", ToggleIcon).CornerRadius = UDim.new(0, 10)
-local ToggleStroke = Instance.new("UIStroke", ToggleIcon)
-ToggleStroke.Color = Color3.fromRGB(45, 45, 65)
+Instance.new("UICorner", ToggleIcon).CornerRadius = UDim.new(0, 8)
 
 local TabBar = Instance.new("Frame", Root)
 TabBar.Size = UDim2.new(1, 0, 0, 35)
@@ -505,258 +440,126 @@ TabLine.BorderSizePixel = 0
 
 local ContentArea = Instance.new("Frame", Root)
 ContentArea.Position = UDim2.new(0, 0, 0, 35)
-ContentArea.Size = UDim2.new(1, 0, 0, 1000)
+ContentArea.Size = UDim2.new(1, 0, 0, 500)
 ContentArea.BackgroundTransparency = 1
 
 do
     local dragging, dragInput, dragStart, startPos
-    local function update(input)
-        local delta = input.Position - dragStart
-        Root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-    end
     TabBar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = Root.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
-    end)
-    TabBar.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true; dragStart = input.Position; startPos = Root.Position
+            input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end)
         end
     end)
     UserInputService.InputChanged:Connect(function(input)
-        if input == dragInput and dragging then update(input) end
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - dragStart
+            Root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
     end)
 end
 
-local function ToggleMenu()
+ToggleIcon.MouseButton1Click:Connect(function()
     Cfg.MenuOpen = not Cfg.MenuOpen
     Root.Visible = Cfg.MenuOpen
-    ToggleIcon.TextColor3 = Cfg.MenuOpen and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(200, 200, 200)
-end
-ToggleIcon.MouseButton1Click:Connect(ToggleMenu)
+end)
 
--- ══════════════════════════════
---  CONSTRUTORES DE ELEMENTOS UI
--- ══════════════════════════════
 local _activeSlider = nil
-UserInputService.InputChanged:Connect(function(i) if _activeSlider and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then _activeSlider(i.Position.X) end end)
-UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then _activeSlider = nil end end)
+UserInputService.InputChanged:Connect(function(i) if _activeSlider and i.UserInputType == Enum.UserInputType.MouseMovement then _activeSlider(i.Position.X) end end)
+UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 then _activeSlider = nil end end)
 
 local function NewPage()
     local pg = Instance.new("Frame", ContentArea)
-    pg.Size = UDim2.new(1, 0, 0, 900); pg.BackgroundTransparency = 1; pg.Visible = false
-    local layout = Instance.new("UIListLayout", pg); layout.Padding = UDim.new(0, 5); layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    Instance.new("UIPadding", pg).PaddingTop = UDim.new(0, 8)
+    pg.Size = UDim2.new(1, 0, 1, 0); pg.BackgroundTransparency = 1; pg.Visible = false
+    local layout = Instance.new("UIListLayout", pg); layout.Padding = UDim.new(0, 4); layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    Instance.new("UIPadding", pg).PaddingTop = UDim.new(0, 6)
     return pg
 end
 
 local function AddToggle(page, txt, def, cb)
-    local row = Instance.new("Frame", page); row.Size = UDim2.new(0, PANEL_W - 20, 0, 26); row.BackgroundTransparency = 1
-    local lbl = Instance.new("TextLabel", row); lbl.Size = UDim2.new(1, -45, 1, 0); lbl.BackgroundTransparency = 1; lbl.TextColor3 = Color3.fromRGB(215,215,225); lbl.Font = Enum.Font.GothamMedium; lbl.TextSize = 11; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Text = txt
-    
-    local b = Instance.new("TextButton", row); b.Size = UDim2.new(0, 36, 0, 18); b.Position = UDim2.new(1, -36, 0.5, -9); b.Text = ""; b.BorderSizePixel = 0
+    local row = Instance.new("Frame", page); row.Size = UDim2.new(0, PANEL_W - 20, 0, 24); row.BackgroundTransparency = 1
+    local lbl = Instance.new("TextLabel", row); lbl.Size = UDim2.new(1, -45, 1, 0); lbl.BackgroundTransparency = 1; lbl.TextColor3 = Color3.fromRGB(200,200,210); lbl.Font = Enum.Font.GothamMedium; lbl.TextSize = 11; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Text = txt
+    local b = Instance.new("TextButton", row); b.Size = UDim2.new(0, 32, 0, 16); b.Position = UDim2.new(1, -32, 0.5, -8); b.Text = ""; b.BackgroundColor3 = def and Color3.fromRGB(255,65,65) or Color3.fromRGB(35,35,45); b.BorderSizePixel = 0
     Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
-    
-    local switch = Instance.new("Frame", b); switch.Size = UDim2.new(0, 12, 0, 12); switch.Position = UDim2.new(0, 3, 0.5, -6); switch.BackgroundColor3 = Color3.fromRGB(255,255,255); switch.BorderSizePixel = 0
-    Instance.new("UICorner", switch).CornerRadius = UDim.new(1, 0)
-    
-    local st = def
-    local function Update()
-        TweenService:Create(b, TweenInfo.new(0.2), {BackgroundColor3 = st and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(35, 35, 45)}):Play()
-        TweenService:Create(switch, TweenInfo.new(0.2), {Position = st and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)}):Play()
-    end
-    Update(); b.MouseButton1Click:Connect(function() st = not st; Update(); cb(st) end)
+    b.MouseButton1Click:Connect(function()
+        local st = not (b.BackgroundColor3 == Color3.fromRGB(255,65,65))
+        b.BackgroundColor3 = st and Color3.fromRGB(255,65,65) or Color3.fromRGB(35,35,45)
+        cb(st)
+    end)
 end
 
 local function AddSlider(page, lText, mn, mx, def, stp, cb)
-    local wrap = Instance.new("Frame", page); wrap.Size = UDim2.new(0, PANEL_W - 20, 0, 34); wrap.BackgroundTransparency = 1
-    local vl = Instance.new("TextLabel", wrap); vl.Size = UDim2.new(1, 0, 0, 14); vl.BackgroundTransparency = 1; vl.TextColor3 = Color3.fromRGB(175,175,185); vl.Font = Enum.Font.GothamMedium; vl.TextSize = 10; vl.TextXAlignment = Enum.TextXAlignment.Left; vl.Text = lText .. ": " .. string.format("%.2f", def)
-    
-    local tr = Instance.new("Frame", wrap); tr.Size = UDim2.new(1, 0, 0, 5); tr.Position = UDim2.new(0, 0, 0, 20); tr.BackgroundColor3 = Color3.fromRGB(28,28,38); tr.BorderSizePixel = 0
-    Instance.new("UICorner", tr).CornerRadius = UDim.new(1, 0)
-    
-    local fi = Instance.new("Frame", tr); fi.BackgroundColor3 = Color3.fromRGB(255, 65, 65); fi.Size = UDim2.new((def-mn)/(mx-mn), 0, 1, 0); fi.BorderSizePixel = 0
-    Instance.new("UICorner", fi).CornerRadius = UDim.new(1, 0)
+    local wrap = Instance.new("Frame", page); wrap.Size = UDim2.new(0, PANEL_W - 20, 0, 32); wrap.BackgroundTransparency = 1
+    local vl = Instance.new("TextLabel", wrap); vl.Size = UDim2.new(1, 0, 0, 12); vl.BackgroundTransparency = 1; vl.TextColor3 = Color3.fromRGB(160,160,170); vl.Font = Enum.Font.GothamMedium; vl.TextSize = 10; vl.TextXAlignment = Enum.TextXAlignment.Left; vl.Text = lText .. ": " .. def
+    local tr = Instance.new("Frame", wrap); tr.Size = UDim2.new(1, 0, 0, 4); tr.Position = UDim2.new(0, 0, 0, 18); tr.BackgroundColor3 = Color3.fromRGB(28,28,38); tr.BorderSizePixel = 0
+    local fi = Instance.new("Frame", tr); fi.BackgroundColor3 = Color3.fromRGB(255,65,65); fi.Size = UDim2.new((def-mn)/(mx-mn), 0, 1, 0); fi.BorderSizePixel = 0
     
     local function Set(px)
-        local siz = tr.AbsoluteSize.X; if siz <= 0 then return end
+        local siz = tr.AbsoluteSize.X
+        if siz <= 0 then return end
         local v = math.clamp(math.floor((mn + ((px - tr.AbsolutePosition.X) / siz) * (mx - mn)) / stp + 0.5) * stp, mn, mx)
-        fi.Size = UDim2.new((v-mn)/(mx-mn), 0, 1, 0); vl.Text = lText .. ": " .. string.format("%.2f", v); cb(v)
+        fi.Size = UDim2.new((v-mn)/(mx-mn), 0, 1, 0); vl.Text = lText .. ": " .. string.format("%.0f", v); cb(v)
     end
-    tr.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then _activeSlider = Set; Set(i.Position.X) end end)
-end
-
-local function AddTextBox(page, lText, placeholder, cb)
-    local wrap = Instance.new("Frame", page); wrap.Size = UDim2.new(0, PANEL_W - 20, 0, 38); wrap.BackgroundTransparency = 1
-    local tl = Instance.new("TextLabel", wrap); tl.Size = UDim2.new(1, 0, 0, 14); tl.BackgroundTransparency = 1; tl.TextColor3 = Color3.fromRGB(175,175,185); tl.Font = Enum.Font.GothamMedium; tl.TextSize = 10; tl.TextXAlignment = Enum.TextXAlignment.Left; tl.Text = lText
-    
-    local tb = Instance.new("TextBox", wrap); tb.Size = UDim2.new(1, 0, 0, 20); tb.Position = UDim2.new(0, 0, 0, 16); tb.BackgroundColor3 = Color3.fromRGB(22, 22, 30); tb.Font = Enum.Font.GothamSemibold; tb.TextSize = 11; tb.TextColor3 = Color3.new(1,1,1); tb.PlaceholderText = placeholder; tb.Text = placeholder; tb.BorderSizePixel = 0
-    Instance.new("UICorner", tb).CornerRadius = UDim.new(0, 5)
-    local st = Instance.new("UIStroke", tb); st.Color = Color3.fromRGB(45,45,55); st.Thickness = 1
-    
-    tb.FocusLost:Connect(function() cb(tb.Text) end)
+    tr.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 then _activeSlider = Set; Set(i.Position.X) end end)
 end
 
 local function AddSel(page, lText, opts, def, cb)
-    local wrap = Instance.new("Frame", page); wrap.Size = UDim2.new(0, PANEL_W - 20, 0, 36); wrap.BackgroundTransparency = 1
-    local tl = Instance.new("TextLabel", wrap); tl.Size = UDim2.new(1, 0, 0, 14); tl.BackgroundTransparency = 1; tl.TextColor3 = Color3.fromRGB(175,175,185); tl.Font = Enum.Font.GothamMedium; tl.TextSize = 10; tl.TextXAlignment = Enum.TextXAlignment.Left; tl.Text = lText
-    local row = Instance.new("Frame", wrap); row.Size = UDim2.new(1, 0, 0, 20); row.Position = UDim2.new(0, 0, 0, 16); row.BackgroundTransparency = 1
-    local bs = {}; local sel = def
-    local function Update()
-        for _, b in ipairs(bs) do
-            TweenService:Create(b, TweenInfo.new(0.2), {
-                BackgroundColor3 = b.Text == sel and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(24, 24, 32),
-                TextColor3 = b.Text == sel and Color3.new(1,1,1) or Color3.fromRGB(160,160,170)
-            }):Play()
-        end
-    end
+    local wrap = Instance.new("Frame", page); wrap.Size = UDim2.new(0, PANEL_W - 20, 0, 34); wrap.BackgroundTransparency = 1
+    local tl = Instance.new("TextLabel", wrap); tl.Size = UDim2.new(1, 0, 0, 12); tl.BackgroundTransparency = 1; tl.TextColor3 = Color3.fromRGB(160,160,170); tl.Font = Enum.Font.GothamMedium; tl.TextSize = 10; tl.TextXAlignment = Enum.TextXAlignment.Left; tl.Text = lText
+    local row = Instance.new("Frame", wrap); row.Size = UDim2.new(1, 0, 0, 18); row.Position = UDim2.new(0, 0, 0, 15); row.BackgroundTransparency = 1
+    local bs = {}
     for i, op in ipairs(opts) do
-        local b = Instance.new("TextButton", row); b.Size = UDim2.new(1/#opts, -2, 1, 0); b.Position = UDim2.new((i-1)/#opts, 0, 0, 0); b.Font = Enum.Font.GothamBold; b.TextSize = 9; b.Text = op; b.BorderSizePixel = 0
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
-        b.MouseButton1Click:Connect(function() sel = op; Update(); cb(op) end); table.insert(bs, b)
+        local b = Instance.new("TextButton", row); b.Size = UDim2.new(1/#opts, -2, 1, 0); b.Position = UDim2.new((i-1)/#opts, 0, 0, 0); b.Text = op; b.Font = Enum.Font.GothamBold; b.TextSize = 9; b.BorderSizePixel = 0
+        b.BackgroundColor3 = op == def and Color3.fromRGB(255,65,65) or Color3.fromRGB(24,24,32)
+        b.TextColor3 = op == def and Color3.new(1,1,1) or Color3.fromRGB(140,140,150)
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+        b.MouseButton1Click:Connect(function()
+            for _, btn in ipairs(bs) do btn.BackgroundColor3 = Color3.fromRGB(24,24,32); btn.TextColor3 = Color3.fromRGB(140,140,150) end
+            b.BackgroundColor3 = Color3.fromRGB(255,65,65); b.TextColor3 = Color3.new(1,1,1)
+            cb(op)
+        end)
+        table.insert(bs, b)
     end
-    task.defer(Update)
 end
 
-local function AddLabel(page, txt)
-    local l = Instance.new("TextLabel", page); l.Size = UDim2.new(0, PANEL_W - 20, 0, 18); l.BackgroundTransparency = 1; l.TextColor3 = Color3.fromRGB(255, 65, 65); l.Font = Enum.Font.GothamBold; l.TextSize = 10; l.TextXAlignment = Enum.TextXAlignment.Left; l.Text = txt
-end
-
--- ══════════════════════════════
---  MONTAGEM DE ABAS
--- ══════════════════════════════
 local TABS = {}
 local TAB_NAMES = { "ESP", "TEAM", "HITBOX", "SILENT" }
 local tabBtnWidth = math.floor(PANEL_W / #TAB_NAMES)
-
-local function GetPageHeight(page)
-    local h = 10
-    for _, child in ipairs(page:GetChildren()) do
-        if child:IsA("GuiObject") and child ~= page:FindFirstChildOfClass("UIListLayout") and child ~= page:FindFirstChildOfClass("UIPadding") then
-            h = h + child.AbsoluteSize.Y + 5
-        end
-    end
-    return h + 15
-end
 
 local function OpenTab(idx)
     for i, t in ipairs(TABS) do
         t.btn.TextColor3 = i == idx and Color3.fromRGB(240,240,255) or Color3.fromRGB(110,110,125)
         t.page.Visible = (i == idx)
     end
-    TweenService:Create(TabLine, TweenInfo.new(0.2, Enum.EasingStyle.Quint), {
-        Position = UDim2.new(0, (idx-1)*tabBtnWidth, 1, -2), Size = UDim2.new(0, tabBtnWidth, 0, 2)
-    }):Play()
-    task.defer(function()
-        TweenService:Create(Root, TweenInfo.new(0.2, Enum.EasingStyle.Quint), {
-            Size = UDim2.new(0, PANEL_W, 0, 35 + GetPageHeight(TABS[idx].page))
-        }):Play()
-    end)
+    TabLine.Position = UDim2.new(0, (idx-1)*tabBtnWidth, 1, -2)
+    TabLine.Size = UDim2.new(0, tabBtnWidth, 0, 2)
+    Root.Size = UDim2.new(0, PANEL_W, 0, 215)
 end
 
 for i, name in ipairs(TAB_NAMES) do
     local btn = Instance.new("TextButton", TabBar)
-    btn.Size = UDim2.new(0, tabBtnWidth, 1, 0); btn.Position = UDim2.new(0, (i-1)*tabBtnWidth, 0, 0); btn.BackgroundTransparency = 1; btn.Font = Enum.Font.GothamBold; btn.TextSize = 9; btn.Text = name; btn.TextColor3 = Color3.fromRGB(110,110,125); btn.BorderSizePixel = 0
+    btn.Size = UDim2.new(0, tabBtnWidth, 1, 0); btn.Position = UDim2.new(0, (i-1)*tabBtnWidth, 0, 0); btn.BackgroundTransparency = 1; btn.Font = Enum.Font.GothamBold; btn.TextSize = 9; btn.Text = name; btn.TextColor3 = Color3.fromRGB(110,110,125)
     btn.MouseButton1Click:Connect(function() OpenTab(i) end)
     TABS[i] = { btn = btn, page = NewPage() }
 end
 
--- ── ABA 1: ESP ──
-local pgESP = TABS[1].page
+AddToggle(TABS[1].page, "Ativar Sistema ESP", Cfg.ESP, function(v) Cfg.ESP = v if not v then for _,o in pairs(ESPO) do HideESP(o) end end end)
+AddToggle(TABS[1].page, "Box ESP (2D)", Cfg.BoxESP, function(v) Cfg.BoxESP = v end)
+AddToggle(TABS[1].page, "Line ESP", Cfg.LineESP, function(v) Cfg.LineESP = v end)
+AddToggle(TABS[1].page, "Chams ESP (Highlight)", Cfg.ChamsESP, function(v) Cfg.ChamsESP = v end)
+AddToggle(TABS[1].page, "Health Bar", Cfg.HealthBar, function(v) Cfg.HealthBar = v end)
 
-local PreviewBox = Instance.new("Frame", pgESP)
-PreviewBox.Size = UDim2.new(0, PANEL_W - 20, 0, 65)
-PreviewBox.BackgroundColor3 = Color3.fromRGB(16, 16, 24)
-PreviewBox.BorderSizePixel = 0
-Instance.new("UICorner", PreviewBox).CornerRadius = UDim.new(0, 6)
+AddToggle(TABS[2].page, "Team Check", Cfg.TeamCheck, function(v) Cfg.TeamCheck = v ForceRecalculateTeams() end)
+AddSel(TABS[2].page, "Modo do Algoritmo", {"Nativo", "Raio (Fixo)"}, Cfg.TeamMode, function(v) Cfg.TeamMode = v ForceRecalculateTeams() end)
 
-local PreviewTitle = Instance.new("TextLabel", PreviewBox)
-PreviewTitle.Size = UDim2.new(1, 0, 0, 14); PreviewTitle.BackgroundTransparency = 1; PreviewTitle.TextColor3 = Color3.fromRGB(100,100,120); PreviewTitle.Font = Enum.Font.GothamBold; PreviewTitle.TextSize = 8; PreviewTitle.Text = "PREVIEW EM TEMPO REAL"
+AddToggle(TABS[3].page, "Ativar Expandir Hitbox", Cfg.Hitbox, function(v) Cfg.Hitbox = v end)
+AddSlider(TABS[3].page, "Tamanho multiplicador", 0, 3, Cfg.HitboxSize, 0.1, function(v) Cfg.HitboxSize = v end)
+AddSel(TABS[3].page, "Formato do Objeto", {"Square","Round"}, Cfg.HitboxShape, function(v) Cfg.HitboxShape = v end)
 
-local P_Box = Instance.new("Frame", PreviewBox)
-P_Box.Size = UDim2.new(0, 24, 0, 38)
-P_Box.Position = UDim2.new(0.5, -12, 0.5, -10)
-P_Box.BackgroundTransparency = 1
-P_Box.BorderSizePixel = 1
-
-local P_Line = Instance.new("Frame", PreviewBox)
-P_Line.Size = UDim2.new(0, 1, 0, 15)
-P_Line.Position = UDim2.new(0.5, 0, 1, -15)
-P_Line.BorderSizePixel = 0
-
-local P_Skel = Instance.new("Frame", P_Box)
-P_Skel.Size = UDim2.new(0, 2, 0, 24)
-P_Skel.Position = UDim2.new(0.5, -1, 0.2, 0)
-P_Skel.BorderSizePixel = 0
-
-local P_HP = Instance.new("Frame", PreviewBox)
-P_HP.Size = UDim2.new(0, 2, 0, 38)
-P_HP.Position = UDim2.new(0.5, -18, 0.5, -10)
-P_HP.BorderSizePixel = 0
-
-local function RenderPreview()
-    local color = Cfg.GreenColor
-    P_Box.Visible = Cfg.BoxESP and Cfg.ESP; P_Box.BorderColor3 = color
-    P_Line.Visible = Cfg.LineESP and Cfg.ESP; P_Line.BackgroundColor3 = color
-    P_Skel.Visible = Cfg.SkeletonESP and Cfg.ESP; P_Skel.BackgroundColor3 = color
-    P_HP.Visible = Cfg.HealthBar and Cfg.ESP; P_HP.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
-    PreviewBox.BackgroundColor3 = Cfg.ChamsESP and Cfg.ESP and Color3.fromRGB(35, 16, 16) or Color3.fromRGB(16, 16, 24)
-end
-
-AddToggle(pgESP, "Ativar Sistema ESP", Cfg.ESP, function(v) Cfg.ESP = v; if not v then for _,o in pairs(ESPO) do HideESP(o) end end RenderPreview() end)
-AddToggle(pgESP, "Box ESP (2D)", Cfg.BoxESP, function(v) Cfg.BoxESP = v; RenderPreview() end)
-AddToggle(pgESP, "Skeleton ESP", Cfg.SkeletonESP, function(v) Cfg.SkeletonESP = v; RenderPreview() end)
-AddToggle(pgESP, "Line ESP", Cfg.LineESP, function(v) Cfg.LineESP = v; RenderPreview() end)
-AddToggle(pgESP, "Chams ESP (Highlight)", Cfg.ChamsESP, function(v) Cfg.ChamsESP = v; RenderPreview() end)
-AddToggle(pgESP, "Health Bar", Cfg.HealthBar, function(v) Cfg.HealthBar = v; RenderPreview() end)
-
--- ── ABA 2: TEAM CHECK ──
-local pgTEAM = TABS[2].page
-AddLabel(pgTEAM, "Filtros de Time:")
-
-AddToggle(pgTEAM, "Ignorar Aliados (Team Check)", Cfg.TeamCheck, function(v) 
-    Cfg.TeamCheck = v 
-    ForceRecalculateTeams() 
-end)
-
-AddSel(pgTEAM, "Modo do Algoritmo", {"Nativo", "Raio (Fixo)"}, Cfg.TeamMode, function(v) 
-    Cfg.TeamMode = v 
-    ForceRecalculateTeams()
-end)
-
-AddTextBox(pgTEAM, "Raio Personalizado (Studs):", tostring(Cfg.AllyRadius), function(txt)
-    local n = tonumber(txt)
-    if n and n > 0 then
-        Cfg.AllyRadius = n
-        ForceRecalculateTeams()
-    end
-end)
-
--- ── ABA 3: HITBOX ──
-local pgHIT = TABS[3].page
-AddToggle(pgHIT, "Ativar Expandir Hitbox", Cfg.Hitbox, function(v) Cfg.Hitbox = v; if not v then for _,p in ipairs(Players:GetPlayers()) do if p.Character then ResetHitbox(p.Character) end end end end)
-AddSlider(pgHIT, "Tamanho", 0.1, 3, Cfg.HitboxSize, 0.05, function(v) Cfg.HitboxSize = v end)
-AddSel(pgHIT, "Formato do Objeto", {"Square","Round"}, Cfg.HitboxShape, function(v) Cfg.HitboxShape = v end)
-
-AddLabel(pgHIT, "Membros Alvos:")
-AddToggle(pgHIT, "-> Cabeça", Cfg.Parts.Head, function(v) Cfg.Parts.Head = v end)
-AddToggle(pgHIT, "-> Pescoço", Cfg.Parts.Neck, function(v) Cfg.Parts.Neck = v end)
-AddToggle(pgHIT, "-> Peito", Cfg.Parts.Chest, function(v) Cfg.Parts.Chest = v end)
-AddToggle(pgHIT, "-> Ombros", Cfg.Parts.Shoulder, function(v) Cfg.Parts.Shoulder = v end)
-
--- ── ABA 4: SILENT AIM ──
-local pgSILENT = TABS[4].page
-AddToggle(pgSILENT, "Ativar Silent Aim", Cfg.SilentAim, function(v) Cfg.SilentAim = v; if not v then CurrentTarget = nil end end)
-AddToggle(pgSILENT, "Exibir Círculo de FOV", Cfg.VisibleFOV, function(v) Cfg.VisibleFOV = v end)
-AddSlider(pgSILENT, "Alcance do FOV", 5, 500, Cfg.SilentFOV, 5, function(v) Cfg.SilentFOV = v; CurrentTarget = nil end)
-AddSel(pgSILENT, "Foco do Projétil", {"Head","UpperTorso"}, Cfg.SilentPart, function(v) Cfg.SilentPart = v; CurrentTarget = nil end)
+AddToggle(TABS[4].page, "Ativar Silent Aim", Cfg.SilentAim, function(v) Cfg.SilentAim = v end)
+AddToggle(TABS[4].page, "Exibir Círculo de FOV", Cfg.VisibleFOV, function(v) Cfg.VisibleFOV = v end)
+AddSlider(TABS[4].page, "Alcance do FOV", 5, 500, Cfg.SilentFOV, 5, function(v) Cfg.SilentFOV = v end)
+AddSel(TABS[4].page, "Foco do Projétil", {"Head","UpperTorso"}, Cfg.SilentPart, function(v) Cfg.SilentPart = v end)
 
 OpenTab(1)
-RenderPreview()
 ForceRecalculateTeams()
