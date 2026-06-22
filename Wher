@@ -1,5 +1,5 @@
 -- ╔══════════════════════════════════════════╗
--- ║   ESP + AIMLOCK ULTRA — RECALC v14.3     ║
+-- ║   ESP + SILENT AIM ULTRA — RECALC v15.0  ║
 -- ║        Menu Superior & Draggable         ║
 -- ╚══════════════════════════════════════════╝
 
@@ -32,18 +32,15 @@ local Cfg = {
     Parts          = { Head = true, Neck = true, Chest = true, Shoulder = false },
     GreenColor     = Color3.fromRGB(0, 255, 140),
     RedColor       = Color3.fromRGB(255, 70, 70),
-    Aim            = false,
-    AimSmooth      = 0.01,
-    AimSpeed       = 1.00,
-    AimPart        = "Head",
-    AimFOV         = 150,
-    AimTarget      = nil,
+    
+    -- Configurações de Silent Aim
+    SilentAim      = false,
+    SilentFOV      = 150,
+    SilentPart     = "Head",
     VisibleFOV     = true,
-    AimPrediction  = 0.00, 
-    AimDelay       = 0.00, 
+    SilentTarget   = nil,
 }
 
-local LastTargetTime = 0
 local CurrentTarget = nil
 
 -- ══════════════════════════════
@@ -216,7 +213,7 @@ if hasDrawing then
     FOVCircle.NumSides = 60
     FOVCircle.Filled = false
     FOVCircle.Transparency = 0.8
-    FOVCircle.Color = Color3.fromRGB(115, 90, 255)
+    FOVCircle.Color = Color3.fromRGB(255, 65, 65) -- Cor vermelha tática para Silent FOV
     FOVCircle.Visible = false
 end
 
@@ -283,15 +280,15 @@ local function KillESP(player)
 end
 
 -- ══════════════════════════════
---  LOOP DE RENDER E AIMLOCK
+--  PROCESSO MESTRE SILENT AIM
 -- ══════════════════════════════
 local function ScreenCenter() 
     return Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2) 
 end
 
-local function ScreenDist(player)
+local function GetSilentTargetDist(player)
     local char = player.Character; if not char then return math.huge end
-    local part = char:FindFirstChild(Cfg.AimPart) or char:FindFirstChild("HumanoidRootPart")
+    local part = char:FindFirstChild(Cfg.SilentPart) or char:FindFirstChild("HumanoidRootPart")
     if not part then return math.huge end
     
     if not IsPlayerVisible(char, part) then return math.huge end
@@ -300,80 +297,82 @@ local function ScreenDist(player)
     return on and (Vector2.new(sc.X, sc.Y) - ScreenCenter()).Magnitude or math.huge
 end
 
-local function FindClosestEnemy()
-    local best, bestDist = nil, Cfg.AimFOV
+local function FindClosestSilentEnemy()
+    local best, bestDist = nil, Cfg.SilentFOV
     for _, p in ipairs(Players:GetPlayers()) do
         if p == LocalPlayer or not IsEnemy(p) then continue end
         local char = p.Character
         local hum  = char and char:FindFirstChildOfClass("Humanoid")
         if not hum or hum.Health <= 0 then continue end
-        local d = ScreenDist(p)
+        local d = GetSilentTargetDist(p)
         if d < bestDist then bestDist = d; best = p end
     end
     return best
 end
 
+-- Hook Index Metatable para redirecionamento de projéteis/raios (Silent Aim)
+local mt = getrawmetatable(game)
+local oldNamecall = mt.__namecall
+local oldIndex = mt.__index
+setreadonly(mt, false)
+
+mt.__namecall = newcclosure(function(self, ...)
+    local method = getnamecallmethod()
+    local args = {...}
+    
+    if Cfg.SilentAim and CurrentTarget and CurrentTarget.Character then
+        local tPart = CurrentTarget.Character:FindFirstChild(Cfg.SilentPart) or CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
+        if tPart then
+            -- Redireciona raios/disparos que utilizam Raycast do Workspace
+            if self == workspace and method == "Raycast" then
+                args[2] = (tPart.Position - args[1]).Unit * 9999
+                return oldNamecall(self, unpack(args))
+            end
+            -- Redireciona lógicas baseadas em ScreenPointToRay ou ViewportPointToRay
+            if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
+                return Ray.new(Camera.CFrame.Position, (tPart.Position - Camera.CFrame.Position).Unit)
+            end
+        end
+    end
+    return oldNamecall(self, ...)
+end)
+
+mt.__index = newcclosure(function(self, key)
+    if Cfg.SilentAim and CurrentTarget and CurrentTarget.Character and not checkcaller() then
+        local tPart = CurrentTarget.Character:FindFirstChild(Cfg.SilentPart) or CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
+        if tPart then
+            -- Redireciona propriedades de mouses virtuais clássicos usados em ferramentas e armas antigas
+            if self == LocalPlayer:GetMouse() then
+                if key == "Hit" then return tPart.CFrame end
+                if key == "Target" then return tPart end
+            end
+        end
+    end
+    return oldIndex(self, key)
+end)
+
+setreadonly(mt, true)
+
+-- ══════════════════════════════
+--  LOOP DE RENDER E ESP
+-- ══════════════════════════════
 RunService.RenderStepped:Connect(function(dt)
     if FOVCircle then
         FOVCircle.Position = ScreenCenter()
-        FOVCircle.Radius = Cfg.AimFOV
-        FOVCircle.Visible = Cfg.VisibleFOV and Cfg.Aim
+        FOVCircle.Radius = Cfg.SilentFOV
+        FOVCircle.Visible = Cfg.VisibleFOV and Cfg.SilentAim
     end
 
     local myChar = LocalPlayer.Character
     local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
     local isMeAlive = myChar and myHum and myHum.Health > 0
 
-    if Cfg.Aim and isMeAlive then
-        local target = FindClosestEnemy()
-        if target ~= CurrentTarget then
-            CurrentTarget = target
-            LastTargetTime = os.clock()
-        end
-        
-        Cfg.AimTarget = target
-        
-        if Cfg.AimTarget and Cfg.AimTarget.Character and (os.clock() - LastTargetTime >= Cfg.AimDelay) then
-            local part = Cfg.AimTarget.Character:FindFirstChild(Cfg.AimPart) or Cfg.AimTarget.Character:FindFirstChild("HumanoidRootPart")
-            if part then
-                local targetPos = part.Position
-                
-                if Cfg.AimPrediction > 0 then
-                    local targetHum = Cfg.AimTarget.Character:FindFirstChildOfClass("Humanoid")
-                    if targetHum and targetHum.MoveDirection.Magnitude > 0 then
-                        targetPos = targetPos + (part.Velocity * Cfg.AimPrediction)
-                    end
-                end
-
-                local targetCFrame = CFrame.new(Camera.CFrame.Position, targetPos)
-                local dotProduct = Camera.CFrame.LookVector:Dot(targetCFrame.LookVector)
-                
-                if dotProduct < 0.99999 then 
-                    -- ═════════════════════════════════════════════════════════
-                    -- SISTEMA CORRIGIDO SUB-FRAME CONTRA GHOSTING / HITREG RUIM
-                    -- ═════════════════════════════════════════════════════════
-                    local ClampedSmooth = math.max(Cfg.AimSmooth, 0.005)
-                    
-                    -- Divide o quadro em 3 micro-passos para o motor do jogo computar a transição da mira
-                    local substeps = 3 
-                    local microDt = dt / substeps
-                    
-                    for step = 1, substeps do
-                        local lerpAlpha = 1 - math.exp(-Cfg.AimSpeed * (1 / ClampedSmooth) * microDt)
-                        lerpAlpha = math.clamp(lerpAlpha, 0.01, 0.95) -- Limite em 0.95 impede saltos que quebram a validação do servidor
-                        
-                        Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, lerpAlpha)
-                        
-                        -- Reatualiza levemente a rotação no trajeto
-                        targetCFrame = CFrame.new(Camera.CFrame.Position, targetPos)
-                    end
-                    -- ═════════════════════════════════════════════════════════
-                end
-            end
-        end
+    if Cfg.SilentAim and isMeAlive then
+        CurrentTarget = FindClosestSilentEnemy()
+        Cfg.SilentTarget = CurrentTarget
     else
-        Cfg.AimTarget = nil
         CurrentTarget = nil
+        Cfg.SilentTarget = nil
     end
 
     for _, player in ipairs(Players:GetPlayers()) do
@@ -392,9 +391,9 @@ RunService.RenderStepped:Connect(function(dt)
         local o = ESPO[player]
         local x1, y1, x2, y2 = GetBox2D(char)
         
-        local isTarget = (Cfg.AimTarget == player)
+        local isTarget = (CurrentTarget == player)
         local visible = IsPlayerVisible(char, root)
-        local color = isTarget and Color3.fromRGB(255,180,0) or (visible and Cfg.GreenColor or Cfg.RedColor)
+        local color = isTarget and Color3.fromRGB(255,65,65) or (visible and Cfg.GreenColor or Cfg.RedColor)
         
         if hasDrawing and x1 then
             if Cfg.BoxESP then
@@ -466,7 +465,7 @@ Players.PlayerRemoving:Connect(KillESP)
 --  INTERFACE INTERNA (SUPERIOR)
 -- ══════════════════════════════
 local SG = Instance.new("ScreenGui")
-SG.Name = "UltraMenu_v14"
+SG.Name = "UltraMenu_v15"
 SG.ResetOnSpawn = false
 local coreSuccess, _ = pcall(function() SG.Parent = CoreGui end)
 if not coreSuccess then SG.Parent = PlayerGui end
@@ -486,9 +485,9 @@ local ToggleIcon = Instance.new("TextButton", SG)
 ToggleIcon.Size = UDim2.new(0, 40, 0, 40)
 ToggleIcon.Position = UDim2.new(0, 20, 0.005, 0)
 ToggleIcon.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
-ToggleIcon.Text = "⚡"
+ToggleIcon.Text = "🎯"
 ToggleIcon.TextSize = 16
-ToggleIcon.TextColor3 = Color3.fromRGB(115, 90, 255)
+ToggleIcon.TextColor3 = Color3.fromRGB(255, 65, 65)
 Instance.new("UICorner", ToggleIcon).CornerRadius = UDim.new(0, 10)
 local ToggleStroke = Instance.new("UIStroke", ToggleIcon)
 ToggleStroke.Color = Color3.fromRGB(45, 45, 65)
@@ -501,7 +500,7 @@ TabBar.BorderSizePixel = 0
 local TabLine = Instance.new("Frame", TabBar)
 TabLine.Size = UDim2.new(0, 1, 0, 2)
 TabLine.Position = UDim2.new(0, 0, 1, -2)
-TabLine.BackgroundColor3 = Color3.fromRGB(115, 90, 255)
+TabLine.BackgroundColor3 = Color3.fromRGB(255, 65, 65)
 TabLine.BorderSizePixel = 0
 
 local ContentArea = Instance.new("Frame", Root)
@@ -538,7 +537,7 @@ end
 local function ToggleMenu()
     Cfg.MenuOpen = not Cfg.MenuOpen
     Root.Visible = Cfg.MenuOpen
-    ToggleIcon.TextColor3 = Cfg.MenuOpen and Color3.fromRGB(115, 90, 255) or Color3.fromRGB(200, 200, 200)
+    ToggleIcon.TextColor3 = Cfg.MenuOpen and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(200, 200, 200)
 end
 ToggleIcon.MouseButton1Click:Connect(ToggleMenu)
 
@@ -569,7 +568,7 @@ local function AddToggle(page, txt, def, cb)
     
     local st = def
     local function Update()
-        TweenService:Create(b, TweenInfo.new(0.2), {BackgroundColor3 = st and Color3.fromRGB(115, 90, 255) or Color3.fromRGB(35, 35, 45)}):Play()
+        TweenService:Create(b, TweenInfo.new(0.2), {BackgroundColor3 = st and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(35, 35, 45)}):Play()
         TweenService:Create(switch, TweenInfo.new(0.2), {Position = st and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)}):Play()
     end
     Update(); b.MouseButton1Click:Connect(function() st = not st; Update(); cb(st) end)
@@ -582,7 +581,7 @@ local function AddSlider(page, lText, mn, mx, def, stp, cb)
     local tr = Instance.new("Frame", wrap); tr.Size = UDim2.new(1, 0, 0, 5); tr.Position = UDim2.new(0, 0, 0, 20); tr.BackgroundColor3 = Color3.fromRGB(28,28,38); tr.BorderSizePixel = 0
     Instance.new("UICorner", tr).CornerRadius = UDim.new(1, 0)
     
-    local fi = Instance.new("Frame", tr); fi.BackgroundColor3 = Color3.fromRGB(115, 90, 255); fi.Size = UDim2.new((def-mn)/(mx-mn), 0, 1, 0); fi.BorderSizePixel = 0
+    local fi = Instance.new("Frame", tr); fi.BackgroundColor3 = Color3.fromRGB(255, 65, 65); fi.Size = UDim2.new((def-mn)/(mx-mn), 0, 1, 0); fi.BorderSizePixel = 0
     Instance.new("UICorner", fi).CornerRadius = UDim.new(1, 0)
     
     local function Set(px)
@@ -612,7 +611,7 @@ local function AddSel(page, lText, opts, def, cb)
     local function Update()
         for _, b in ipairs(bs) do
             TweenService:Create(b, TweenInfo.new(0.2), {
-                BackgroundColor3 = b.Text == sel and Color3.fromRGB(115, 90, 255) or Color3.fromRGB(24, 24, 32),
+                BackgroundColor3 = b.Text == sel and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(24, 24, 32),
                 TextColor3 = b.Text == sel and Color3.new(1,1,1) or Color3.fromRGB(160,160,170)
             }):Play()
         end
@@ -626,14 +625,14 @@ local function AddSel(page, lText, opts, def, cb)
 end
 
 local function AddLabel(page, txt)
-    local l = Instance.new("TextLabel", page); l.Size = UDim2.new(0, PANEL_W - 20, 0, 18); l.BackgroundTransparency = 1; l.TextColor3 = Color3.fromRGB(115, 90, 255); l.Font = Enum.Font.GothamBold; l.TextSize = 10; l.TextXAlignment = Enum.TextXAlignment.Left; l.Text = txt
+    local l = Instance.new("TextLabel", page); l.Size = UDim2.new(0, PANEL_W - 20, 0, 18); l.BackgroundTransparency = 1; l.TextColor3 = Color3.fromRGB(255, 65, 65); l.Font = Enum.Font.GothamBold; l.TextSize = 10; l.TextXAlignment = Enum.TextXAlignment.Left; l.Text = txt
 end
 
 -- ══════════════════════════════
 --  MONTAGEM DE ABAS
 -- ══════════════════════════════
 local TABS = {}
-local TAB_NAMES = { "ESP", "TEAM", "HITBOX", "AIM" }
+local TAB_NAMES = { "ESP", "TEAM", "HITBOX", "SILENT" }
 local tabBtnWidth = math.floor(PANEL_W / #TAB_NAMES)
 
 local function GetPageHeight(page)
@@ -707,7 +706,7 @@ local function RenderPreview()
     P_Line.Visible = Cfg.LineESP and Cfg.ESP; P_Line.BackgroundColor3 = color
     P_Skel.Visible = Cfg.SkeletonESP and Cfg.ESP; P_Skel.BackgroundColor3 = color
     P_HP.Visible = Cfg.HealthBar and Cfg.ESP; P_HP.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
-    PreviewBox.BackgroundColor3 = Cfg.ChamsESP and Cfg.ESP and Color3.fromRGB(16, 35, 28) or Color3.fromRGB(16, 16, 24)
+    PreviewBox.BackgroundColor3 = Cfg.ChamsESP and Cfg.ESP and Color3.fromRGB(35, 16, 16) or Color3.fromRGB(16, 16, 24)
 end
 
 AddToggle(pgESP, "Ativar Sistema ESP", Cfg.ESP, function(v) Cfg.ESP = v; if not v then for _,o in pairs(ESPO) do HideESP(o) end end RenderPreview() end)
@@ -751,8 +750,13 @@ AddToggle(pgHIT, "-> Pescoço", Cfg.Parts.Neck, function(v) Cfg.Parts.Neck = v e
 AddToggle(pgHIT, "-> Peito", Cfg.Parts.Chest, function(v) Cfg.Parts.Chest = v end)
 AddToggle(pgHIT, "-> Ombros", Cfg.Parts.Shoulder, function(v) Cfg.Parts.Shoulder = v end)
 
--- ── ABA 4: AIMLOCK ──
-local pgAIM = TABS[4].page
-AddToggle(pgAIM, "Ativar Travamento Auto", Cfg.Aim, function(v) Cfg.Aim = v; if not v then Cfg.AimTarget = nil end end)
-AddToggle(pgAIM, "Exibir Círculo de FOV", Cfg.VisibleFOV, function(v) Cfg.VisibleFOV = v end)
-AddSlider(pgAIM, "Suavidade (Menor = Trava Mais)", 0.01, 0.30, Cfg.AimSmooth, 0.
+-- ── ABA 4: SILENT AIM ──
+local pgSILENT = TABS[4].page
+AddToggle(pgSILENT, "Ativar Silent Aim", Cfg.SilentAim, function(v) Cfg.SilentAim = v; if not v then CurrentTarget = nil end end)
+AddToggle(pgSILENT, "Exibir Círculo de FOV", Cfg.VisibleFOV, function(v) Cfg.VisibleFOV = v end)
+AddSlider(pgSILENT, "Alcance do FOV", 5, 500, Cfg.SilentFOV, 5, function(v) Cfg.SilentFOV = v; CurrentTarget = nil end)
+AddSel(pgSILENT, "Foco do Projétil", {"Head","UpperTorso"}, Cfg.SilentPart, function(v) Cfg.SilentPart = v; CurrentTarget = nil end)
+
+OpenTab(1)
+RenderPreview()
+ForceRecalculateTeams()
