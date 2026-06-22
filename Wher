@@ -1,5 +1,5 @@
 -- ╔══════════════════════════════════════════╗
--- ║   ESP + AIMLOCK ULTRA — RECALC v14.2     ║
+-- ║   ESP + AIMLOCK ULTRA — RECALC v14.3     ║
 -- ║        Menu Superior & Draggable         ║
 -- ╚══════════════════════════════════════════╝
 
@@ -349,16 +349,25 @@ RunService.RenderStepped:Connect(function(dt)
                 local dotProduct = Camera.CFrame.LookVector:Dot(targetCFrame.LookVector)
                 
                 if dotProduct < 0.99999 then 
-                    -- MATEMÁTICA ANTI-BUG ATUALIZADA (Suavização Exponencial com Foco Estável)
-                    local ClampedSmooth = math.max(Cfg.AimSmooth, 0.001)
-                    local lerpAlpha = 1 - math.exp(-Cfg.AimSpeed * (1 / ClampedSmooth) * dt)
-                    lerpAlpha = math.clamp(lerpAlpha, 0.01, 1.0)
+                    -- ═════════════════════════════════════════════════════════
+                    -- SISTEMA CORRIGIDO SUB-FRAME CONTRA GHOSTING / HITREG RUIM
+                    -- ═════════════════════════════════════════════════════════
+                    local ClampedSmooth = math.max(Cfg.AimSmooth, 0.005)
                     
-                    if dotProduct > 0.9999 then
-                        Camera.CFrame = targetCFrame
-                    else
+                    -- Divide o quadro em 3 micro-passos para o motor do jogo computar a transição da mira
+                    local substeps = 3 
+                    local microDt = dt / substeps
+                    
+                    for step = 1, substeps do
+                        local lerpAlpha = 1 - math.exp(-Cfg.AimSpeed * (1 / ClampedSmooth) * microDt)
+                        lerpAlpha = math.clamp(lerpAlpha, 0.01, 0.95) -- Limite em 0.95 impede saltos que quebram a validação do servidor
+                        
                         Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, lerpAlpha)
+                        
+                        -- Reatualiza levemente a rotação no trajeto
+                        targetCFrame = CFrame.new(Camera.CFrame.Position, targetPos)
                     end
+                    -- ═════════════════════════════════════════════════════════
                 end
             end
         end
@@ -746,13 +755,4 @@ AddToggle(pgHIT, "-> Ombros", Cfg.Parts.Shoulder, function(v) Cfg.Parts.Shoulder
 local pgAIM = TABS[4].page
 AddToggle(pgAIM, "Ativar Travamento Auto", Cfg.Aim, function(v) Cfg.Aim = v; if not v then Cfg.AimTarget = nil end end)
 AddToggle(pgAIM, "Exibir Círculo de FOV", Cfg.VisibleFOV, function(v) Cfg.VisibleFOV = v end)
-AddSlider(pgAIM, "Suavidade (Menor = Trava Mais)", 0.01, 0.30, Cfg.AimSmooth, 0.01, function(v) Cfg.AimSmooth = v end)
-AddSlider(pgAIM, "Velocidade da Puxada (Speed)", 0.10, 5.00, Cfg.AimSpeed, 0.10, function(v) Cfg.AimSpeed = v end)
-AddSlider(pgAIM, "Alcance (FOV)", 5, 400, Cfg.AimFOV, 5, function(v) Cfg.AimFOV = v; Cfg.AimTarget = nil end)
-AddSlider(pgAIM, "Predição (Predict)", 0.00, 0.25, Cfg.AimPrediction, 0.01, function(v) Cfg.AimPrediction = v end)
-AddSlider(pgAIM, "Delay da Puxada (Segundos)", 0.00, 1.00, Cfg.AimDelay, 0.05, function(v) Cfg.AimDelay = v end)
-AddSel(pgAIM, "Membro Alvo Foco", {"Head","UpperTorso"}, Cfg.AimPart, function(v) Cfg.AimPart = v; Cfg.AimTarget = nil end)
-
-OpenTab(1)
-RenderPreview()
-ForceRecalculateTeams()
+AddSlider(pgAIM, "Suavidade (Menor = Trava Mais)", 0.01, 0.30, Cfg.AimSmooth, 0.
